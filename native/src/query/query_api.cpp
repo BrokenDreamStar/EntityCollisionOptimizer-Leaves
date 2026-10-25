@@ -20,6 +20,12 @@
 
 namespace {
 
+inline bool intersectsCellBounds(const eco::Aabb& scan, const eco::CellBoundsSoa& bounds, std::size_t index) noexcept {
+    return scan.minX < bounds.maxX[index] && scan.maxX > bounds.minX[index]
+            && scan.minY < bounds.maxY[index] && scan.maxY > bounds.minY[index]
+            && scan.minZ < bounds.maxZ[index] && scan.maxZ > bounds.minZ[index];
+}
+
 // The low four result bits correspond to four consecutive cell member slots.
 inline unsigned intersectCellBounds4(
         const eco::Aabb& source,
@@ -145,12 +151,7 @@ bool visitIntersecting(
         }
     }
     for (; index < members.ids.size(); ++index) {
-        if (scan.minX >= members.bounds.maxX[index]
-                || scan.maxX <= members.bounds.minX[index]
-                || scan.minY >= members.bounds.maxY[index]
-                || scan.maxY <= members.bounds.minY[index]
-                || scan.minZ >= members.bounds.maxZ[index]
-                || scan.maxZ <= members.bounds.minZ[index]) continue;
+        if (!intersectsCellBounds(scan, members.bounds, index)) continue;
         if (!consume(index)) return false;
     }
     return true;
@@ -174,6 +175,7 @@ int queryHardCollisionEntities(
     if (contextPointer == nullptr || outputNativeIds == nullptr || outputCapacity < 0) return -1;
     try {
         auto& context = *static_cast<eco::CollisionContext*>(contextPointer);
+        eco::applyIndexUpdates(context);
         if (excludedNativeId < -1
                 || (excludedNativeId >= 0
                     && static_cast<std::size_t>(excludedNativeId) >= context.metadata.size())) return -1;
@@ -184,17 +186,20 @@ int queryHardCollisionEntities(
         int resultSize = 0;
         const bool complete = visitOrderedSections(sectionRange, [&](std::int64_t x, std::int64_t y, std::int64_t z) {
             const eco::CellMembers* members = eco::sectionEntities(context, {x, y, z});
-            if (members == nullptr || (hardOnly != 0 && members->hardCount == 0)) return true;
-            return visitIntersecting(scan, *members, [&](std::size_t index) {
+            if (members == nullptr) return true;
+            const auto consume = [&](std::size_t index) {
                 const int candidateNativeId = members->ids[index];
-                if (candidateNativeId == excludedNativeId
-                        || (hardOnly != 0 && !context.metadata[candidateNativeId].hardCollidable)) {
-                    return true;
-                }
+                if (candidateNativeId == excludedNativeId) return true;
                 if (resultSize >= outputCapacity) return false;
                 outputNativeIds[resultSize++] = candidateNativeId;
                 return true;
-            });
+            };
+            if (hardOnly == 0) return visitIntersecting(scan, *members, consume);
+            for (const std::size_t index : members->hardSlots) {
+                if (!intersectsCellBounds(scan, members->bounds, index)) continue;
+                if (!consume(index)) return false;
+            }
+            return true;
         });
         return complete ? resultSize : -2;
     } catch (...) {
@@ -216,6 +221,7 @@ int queryEntitiesInBox(
     if (contextPointer == nullptr || outputNativeIds == nullptr || outputCapacity < 0) return -1;
     try {
         auto& context = *static_cast<eco::CollisionContext*>(contextPointer);
+        eco::applyIndexUpdates(context);
         const eco::Aabb scan = eco::makeAabb(minX, minY, minZ, maxX, maxY, maxZ);
         if (!eco::isIndexable(scan)) return 0;
         const eco::LookupSections sectionRange(scan);
@@ -253,6 +259,7 @@ int queryPushableEntities(
             || sourceCollisionRule > eco::COLLISION_PUSH_OTHER_TEAMS) return -1;
     try {
         auto& context = *static_cast<eco::CollisionContext*>(contextPointer);
+        eco::applyIndexUpdates(context);
         if (excludedNativeId >= 0
                 && static_cast<std::size_t>(excludedNativeId) >= context.metadata.size()) return -1;
         const eco::Aabb source = eco::makeAabb(
@@ -267,7 +274,7 @@ int queryPushableEntities(
         const eco::LookupSections sectionRange(source);
         const eco::TeamFilter teamFilter(sourceTeamId, sourceCollisionRule);
         const bool nativePushSource = sourceNativePushEligible != 0;
-        int* const bodySlots = outputBuffer + 3 + outputCapacity;
+        int* const requiredFieldsOutput = outputBuffer + 3 + outputCapacity;
         context.metadataMisses.clear();
         int nonPassengerCount = 0;
         int actionableCount = 0;
@@ -287,7 +294,6 @@ int queryPushableEntities(
             if (!target.passenger) ++nonPassengerCount;
             if (actionableCount >= outputCapacity) return -2;
             outputBuffer[3 + actionableCount] = candidateNativeId;
-            bodySlots[actionableCount] = target.bodySlot;
             nativePushFlags[actionableCount] = nativePushSource
                     && target.vanillaEntityPush
                     && target.allowsDeferredVelocityWrites;
@@ -298,13 +304,14 @@ int queryPushableEntities(
         int status = 0;
         const bool complete = visitOrderedSections(sectionRange, [&](std::int64_t x, std::int64_t y, std::int64_t z) {
             const eco::CellMembers* members = eco::sectionEntities(context, {x, y, z});
-            if (members == nullptr) return true;
+            if (members == nullptr || members->queryableCount == 0) return true;
 
             const bool allQueryable = members->queryableCount == members->ids.size();
             std::size_t index = 0;
             for (; index + 8 <= members->ids.size(); index += 8) {
                 const unsigned activeMask = allQueryable
                         ? 0xffU : queryableMask8(members->queryable.data() + index);
+                if (activeMask == 0) continue;
                 unsigned hitMask = activeMask & intersectCellBounds8(source, members->bounds, index);
                 while (hitMask != 0) {
                     const unsigned lane = std::countr_zero(hitMask);
@@ -324,6 +331,7 @@ int queryPushableEntities(
                 for (unsigned lane = 0; lane < 4; ++lane) {
                     if ((allQueryable || members->queryable[index + lane] != 0)) activeMask |= 1U << lane;
                 }
+                if (activeMask == 0) continue;
                 unsigned hitMask = activeMask & intersectCellBounds4(source, members->bounds, index);
                 while (hitMask != 0) {
                     const unsigned lane = std::countr_zero(hitMask);
@@ -340,12 +348,7 @@ int queryPushableEntities(
             }
             for (; index < members->ids.size(); ++index) {
                 if ((!allQueryable && members->queryable[index] == 0)
-                        || source.minX >= members->bounds.maxX[index]
-                        || source.maxX <= members->bounds.minX[index]
-                        || source.minY >= members->bounds.maxY[index]
-                        || source.maxY <= members->bounds.minY[index]
-                        || source.minZ >= members->bounds.maxZ[index]
-                        || source.maxZ <= members->bounds.minZ[index]) continue;
+                        || !intersectsCellBounds(source, members->bounds, index)) continue;
                 const int candidateNativeId = members->ids[index];
                 if (candidateNativeId == excludedNativeId) continue;
                 status = consume(candidateNativeId);
@@ -358,7 +361,7 @@ int queryPushableEntities(
         if (!context.metadataMisses.empty()) {
             for (std::size_t index = 0; index < context.metadataMisses.size(); ++index) {
                 outputBuffer[3 + index] = context.metadataMisses[index].nativeId;
-                bodySlots[index] = context.metadataMisses[index].requiredFields;
+                requiredFieldsOutput[index] = context.metadataMisses[index].requiredFields;
             }
             outputBuffer[0] = 1;
             outputBuffer[1] = 0;

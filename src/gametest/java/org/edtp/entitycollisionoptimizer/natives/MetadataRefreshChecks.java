@@ -10,6 +10,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.PlayerTeam;
 import net.minecraft.world.scores.Team;
 import org.edtp.entitycollisionoptimizer.collision.CollisionCacheState;
+import org.edtp.entitycollisionoptimizer.gametest.mixin.EntityBodyTestAccess;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -20,12 +21,78 @@ public final class MetadataRefreshChecks {
     private MetadataRefreshChecks() { }
 
     public static void verify(GameTestHelper helper) {
+        lazyBodyBindings(helper);
         nativeFieldRequests(helper);
         spatialTeams(helper);
         nestedQuery(helper);
         retirementAndOutputGrowth(helper);
         restartedTeamEpoch(helper);
         predicateRevision(helper);
+    }
+
+    private static void lazyBodyBindings(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            Probe source = fixture.add(0);
+            Probe target = fixture.add(0.1);
+            Probe remote = fixture.add(64);
+            target.pushable = false;
+            try (var batch = fixture.frame.collectPushable(source, null, Team.CollisionRule.ALWAYS, true)) {
+                helper.assertValueEqual(batch.size(), 0, "unpushable target omitted");
+            }
+            unbound(helper, source, target, remote);
+            {
+                var shapes = new org.edtp.entitycollisionoptimizer.collision.blocks.MovementColliders();
+                fixture.frame.collectHardColliders(new int[]{fixture.ids.getNativeId(target)}, shapes);
+                Vec3 expected = org.edtp.entitycollisionoptimizer.gametest.mixin.EntityCollisionInvoker.eco$collideWithShapes(
+                        new Vec3(1, 0, 0), target.getBoundingBox().move(-1, 0, 0),
+                        List.of(net.minecraft.world.phys.shapes.Shapes.create(target.getBoundingBox())));
+                helper.assertValueEqual(shapes.clip(
+                        new Vec3(1, 0, 0), target.getBoundingBox().move(-1, 0, 0)),
+                        expected, "hard collider uses current Java bounds");
+            }
+            unbound(helper, source, target, remote); // Hard geometry needs no pushing body either.
+
+            target.pushable = true;
+            ((CollisionCacheState) (Object) target).entityCollisionOptimizer$invalidateCollisionCache();
+            fixture.frame.invalidateEntity(target);
+            PlayerTeam blocked = new PlayerTeam(helper.getLevel().getScoreboard(), "eco-body-filter-test");
+            blocked.setCollisionRule(Team.CollisionRule.NEVER);
+            target.team = blocked;
+            try (var batch = fixture.frame.collectPushable(source, null, Team.CollisionRule.ALWAYS, true)) {
+                helper.assertValueEqual(batch.size(), 0, "team-filtered target omitted");
+            }
+            unbound(helper, source, target, remote);
+
+            target.team = null;
+            fixture.expect(source, target);
+            unbound(helper, source, target, remote); // Query metadata alone must never bind bodies.
+            List<Entity> queryOnly = fixture.frame.getPushableEntities(
+                    source, source.getBoundingBox(), null, Team.CollisionRule.ALWAYS);
+            helper.assertValueEqual(queryOnly, List.of(target), "query-only candidates match the push query");
+            List<Entity> remoteOnly = fixture.frame.getPushableEntities(
+                    null, remote.getBoundingBox(), null, Team.CollisionRule.ALWAYS);
+            helper.assertValueEqual(remoteOnly, List.of(remote), "explicit query bounds and null exclusion");
+            unbound(helper, source, target, remote);
+            try (var batch = fixture.frame.collectPushable(source, null, Team.CollisionRule.ALWAYS, true)) {
+                helper.assertTrue(batch.size() == 1 && batch.target(0) == target, "resolved candidate bound");
+                helper.assertTrue(((EntityBodyTestAccess) (Object) source).eco$bodyTable() != null
+                        && ((EntityBodyTestAccess) (Object) target).eco$bodyTable() != null,
+                        "nonempty batch binds source and target");
+                fixture.frame.removeEntity(target);
+                Probe replacement = fixture.add(0.1);
+                helper.assertTrue(batch.target(0) == target, "body lease preserves target after native ID reuse");
+                fixture.frame.getPushableEntities(source, source.getBoundingBox(), null, Team.CollisionRule.ALWAYS);
+                helper.assertValueEqual(queryOnly, List.of(target), "query list keeps references across removal, ID reuse and nested queries");
+                unbound(helper, replacement, remote);
+            }
+        }
+    }
+
+    private static void unbound(GameTestHelper helper, Probe... entities) {
+        for (Probe entity : entities) {
+            helper.assertTrue(((EntityBodyTestAccess) (Object) entity).eco$bodyTable() == null,
+                    "filtered or query-only entity must remain unbound");
+        }
     }
 
     private static void nativeFieldRequests(GameTestHelper helper) {
@@ -35,7 +102,7 @@ public final class MetadataRefreshChecks {
                 boolean remote = id == 2;
                 FFMBackend.insertEntity(context, id, remote ? near.move(160, 0, 0) : near,
                         remote ? 10 : 0, 0, 0, id == 1, id != 3);
-                FFMBackend.updateEntityState(context, id, id != 4, false, true, true, id, id == 1);
+                FFMBackend.updateEntityState(context, id, id != 4, false, true, true, id == 1);
                 FFMBackend.updateEntityTeam(context, id, -1, 0, 0);
             }
             // Registration publishes hard eligibility without invoking any Java predicate.
@@ -47,7 +114,7 @@ public final class MetadataRefreshChecks {
             FFMBackend.invalidateEntityPushEligibilityCache(context, 1);
             miss = FFMBackend.queryPushable(context, near, 0, -1, 0, true, 1, 5);
             helper.assertTrue(miss.requiredFields(0) == 3, "independent state and team request bits");
-            FFMBackend.updateEntityState(context, 1, true, false, true, true, 1, true);
+            FFMBackend.updateEntityState(context, 1, true, false, true, true, true);
             miss = FFMBackend.queryPushable(context, near, 0, -1, 0, true, 1, 5);
             helper.assertTrue(miss.requiredFields(0) == 2, "state refresh must not certify a team");
             FFMBackend.updateEntityTeam(context, 1, -1, 0, 1);

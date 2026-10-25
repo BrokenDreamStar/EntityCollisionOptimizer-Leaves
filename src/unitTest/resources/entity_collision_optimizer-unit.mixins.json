@@ -4,8 +4,9 @@
   "package": "org.edtp.entitycollisionoptimizer.gametest.mixin",
   "compatibilityLevel": "JAVA_25",
   "mixins": [
-    "NativeShapeBatchCaptureMixin",
-    "VanillaEntityQueryMixin"
+    "HardQueryObservationMixin",
+    "VanillaEntityQueryMixin",
+    "MovementColliderCaptureMixin"
   ],
   "injectors": {
     "defaultRequire": 1

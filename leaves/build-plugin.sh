@@ -61,23 +61,22 @@ CP="$MOJMAP:$LAUNCHER:$(find "$LIBS" -name '*.jar' | tr '\n' ':')"
 
 echo "> compiling java (release 25)"
 rm -rf build/plugin-classes && mkdir -p build/plugin-classes
+# EntityCollisionOptimizer (Fabric entry point) and the Lithium adaptor bridge on
+# Fabric loader/Lithium classes; neither exists on a Leaves runtime.
 javac --release 25 -encoding UTF-8 -nowarn -cp "$CP" -d build/plugin-classes \
-  $(find src/main/java -name '*.java' ! -name 'EntityCollisionOptimizer.java') \
+  $(find src/main/java -name '*.java' ! -name 'EntityCollisionOptimizer.java' ! -path '*/adaptors/lithium/*') \
   $(find leaves/java -name '*.java')
 
 NATIVE_SOURCES=(
   native/src/native_error.cpp
   native/src/state/context_api.cpp
-  native/src/state/metadata_api.cpp
+  native/src/state/index_updates.cpp
   native/src/state/persistent_index.cpp
   native/src/spatial/spatial_index.cpp
   native/src/spatial/section_index.cpp
   native/src/query/collision_rules.cpp
   native/src/query/query_api.cpp
   native/src/motion/push_run.cpp
-  native/src/motion/movement_solver.cpp
-  native/src/geometry/voxel_geometry.cpp
-  native/src/blocks/block_scan.cpp
 )
 
 echo "> building native for the host ($(uname -s)/$(uname -m))"

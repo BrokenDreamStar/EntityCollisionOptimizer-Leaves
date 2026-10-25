@@ -55,14 +55,14 @@ public final class CollisionContractGameTests {
     }
 
     @GameTest(maxTicks = 200, padding = 48)
-    public void nativeMovementContract(GameTestHelper helper) {
-        NativeVoxelParity.edges(helper);
+    public void movementContract(GameTestHelper helper) {
+        MovementShortCircuitChecks.verify(helper);
+        MovementClippingParity.edges(helper);
         SingleCellParity.verify(helper);
         org.edtp.entitycollisionoptimizer.natives.MovementPublicationChecks.verify(helper);
         org.edtp.entitycollisionoptimizer.natives.MovementBoundsChecks.verify(helper);
-        org.edtp.entitycollisionoptimizer.natives.NativeRowsChecks.verify(helper);
-        org.edtp.entitycollisionoptimizer.natives.MovementLeaseChecks.verify(helper);
-        org.edtp.entitycollisionoptimizer.natives.NativeFailureChecks.verify(helper);
+        org.edtp.entitycollisionoptimizer.collision.blocks.BlockMaskScanChecks.verify(helper);
+        org.edtp.entitycollisionoptimizer.natives.MovementReentryChecks.verify(helper);
         helper.succeed();
     }
 
@@ -78,6 +78,13 @@ public final class CollisionContractGameTests {
         org.edtp.entitycollisionoptimizer.natives.NativeQueryChecks.verify(helper);
         org.edtp.entitycollisionoptimizer.natives.VerticalIndexChecks.verify(helper);
         org.edtp.entitycollisionoptimizer.natives.NativeHardQueryChecks.verify(helper);
+        helper.succeed();
+    }
+
+    @GameTest(maxTicks = 200, padding = 48)
+    public void sharedIndexPublicationContract(GameTestHelper helper) {
+        org.edtp.entitycollisionoptimizer.natives.IndexUpdateChecks.verify(helper);
+        org.edtp.entitycollisionoptimizer.natives.NativeFailureChecks.verify(helper);
         helper.succeed();
     }
 
@@ -191,6 +198,12 @@ public final class CollisionContractGameTests {
     }
 
     @GameTest(maxTicks = 200, padding = 48)
+    public void lithiumPushableQueryContract(GameTestHelper helper) {
+        LithiumPushableQueryParity.verify(helper);
+        helper.succeed();
+    }
+
+    @GameTest(maxTicks = 200, padding = 48)
     public void canonicalVelocityContract(GameTestHelper helper) {
         CollisionContractParity.visibility(helper);
         helper.succeed();
@@ -203,6 +216,12 @@ public final class CollisionContractGameTests {
     }
 
     @GameTest(maxTicks = 200, padding = 48)
+    public void blockIntersectionContract(GameTestHelper helper) {
+        BlockIntersectionParity.verify(helper);
+        helper.succeed();
+    }
+
+    @GameTest(maxTicks = 200, padding = 48)
     public void blockMovementParity(GameTestHelper helper) {
         BlockMovementParity.verify(helper);
         helper.succeed();
@@ -210,6 +229,8 @@ public final class CollisionContractGameTests {
 
     @GameTest(maxTicks = 200, padding = 48)
     public void impulseObservationParity(GameTestHelper helper) {
+        PushCapabilitiesChecks.verify(helper);
+        org.edtp.entitycollisionoptimizer.natives.PushRootChecks.verify(helper);
         CollisionImpulseParity.verify(helper);
         NativeImpulseParity.verify(helper);
         PushBatchParity.verify(helper);

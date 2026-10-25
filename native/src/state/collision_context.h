@@ -1,6 +1,7 @@
 #pragma once
 
 #include "state/entity_metadata.h"
+#include "state/index_updates.h"
 #include "spatial/cell_map.h"
 
 #include <cstddef>
@@ -18,6 +19,7 @@ struct CellSlot {
 };
 
 struct CollisionContext {
+    IndexUpdates* updates;
     std::vector<EntityMetadata> metadata;
     CellMap sections;
     std::deque<CellMembers> sectionMembersPool;
@@ -43,7 +45,7 @@ struct CollisionContext {
         members->queryable.clear();
         members->bounds.clear();
         members->queryableCount = 0;
-        members->hardCount = 0;
+        members->hardSlots.clear();
         members->poolNext = freeSectionMembers;
         freeSectionMembers = members;
     }

@@ -14,7 +14,6 @@
     "EntityTrackingMixin",
     "EntityBodyMixin",
     "EntityMovementMixin",
-    "VoxelGeometryMixin",
     "LevelMixin",
     "LivingEntityMixin",
     "LivingEntityStateMixin",
@@ -22,7 +21,8 @@
     "PalettedContainerMixin",
     "ScoreboardMixin",
     "ServerPlayerMixin",
-    "ServerLevelMixin"
+    "ServerLevelMixin",
+    "SingleCellShapeMixin"
   ],
   "injectors": {
     "defaultRequire": 1

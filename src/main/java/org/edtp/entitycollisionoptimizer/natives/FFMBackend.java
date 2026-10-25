@@ -40,68 +40,15 @@ public final class FFMBackend {
     private static MethodHandle createContextHandle;
     private static MethodHandle destroyContextHandle;
     private static MethodHandle lastNativeExceptionHandle;
-    private static MethodHandle insertEntity, removeEntity, updateEntitySection;
-    private static MethodHandle updateEntityState, updateEntityTeam;
-    private static MethodHandle updateEntityBounds;
-    private static MethodHandle invalidateEntityPushEligibilityCache;
-    private static MethodHandle invalidatePushEligibilityCacheFields;
+    private static MethodHandle insertEntity, removeEntity, flushUpdates;
     private static MethodHandle queryHard;
     private static MethodHandle queryEntities;
     private static MethodHandle queryPushable;
     private static MethodHandle executeRun;
-    private static MethodHandle movement;
-    private static MethodHandle blockScan;
-    private static MethodHandle prepareMovement;
     private static final Set<Context> CONTEXTS = ConcurrentHashMap.newKeySet();
     private static volatile boolean initialized;
 
-    public static int scanBlocks(
-            MemorySegment collisionRows,
-            MemorySegment queryState,
-            MemorySegment outputRecords,
-            int outputCapacity
-    ) {
-        ensureInitialized();
-        try {
-            int recordCount = (int) blockScan.invokeExact(
-                    collisionRows, queryState, outputRecords, outputCapacity
-            );
-            if (recordCount < 0) throw new IllegalStateException("Invalid native block scan: " + recordCount);
-            return recordCount;
-        } catch (Throwable failure) { throw callFailure("Native block scan failed", failure); }
-    }
-
     private FFMBackend() {
-    }
-
-    public static void solveMovement(
-            MemorySegment body,
-            MemorySegment movementPacket,
-            MemorySegment shapeReferences,
-            int shapeCount,
-            int movementPhase
-    ) {
-        ensureInitialized();
-        try {
-            int status = (int) movement.invokeExact(
-                    body, movementPacket, shapeReferences, shapeCount, movementPhase
-            );
-            checkStatus("solve native movement", status);
-        } catch (Throwable failure) {
-            throw callFailure("FFM movement call failed", failure);
-        }
-    }
-
-    public static void prepareMovement(MemorySegment entityBounds, MemorySegment movementPacket) {
-        ensureInitialized();
-        try {
-            checkStatus(
-                    "prepare native movement",
-                    (int) prepareMovement.invokeExact(entityBounds, movementPacket)
-            );
-        } catch (Throwable failure) {
-            throw callFailure("FFM movement preparation failed", failure);
-        }
     }
 
     public static boolean isInitialized() {
@@ -128,13 +75,14 @@ public final class FFMBackend {
 
     public static Context createContext() {
         ensureInitialized();
+        IndexUpdates updates = new IndexUpdates();
         MemorySegment address = MemorySegment.NULL;
         try {
-            address = (MemorySegment) createContextHandle.invokeExact();
+            address = (MemorySegment) createContextHandle.invokeExact(updates.header());
             if (address.equals(MemorySegment.NULL)) {
                 throw nativeFailure("create collision context");
             }
-            Context context = new Context(address);
+            Context context = new Context(address, updates);
             CONTEXTS.add(context);
             return context;
         } catch (Throwable failure) {
@@ -149,6 +97,7 @@ public final class FFMBackend {
                     failure.addSuppressed(cleanupFailure);
                 }
             }
+            if (!(failure instanceof Error)) updates.close();
             throw callFailure("Failed to create an FFM collision context", failure);
         }
     }
@@ -160,51 +109,24 @@ public final class FFMBackend {
             boolean passenger,
             boolean vanillaEntityPush,
             boolean allowsDeferredVelocityWrites,
-            int bodySlot,
             boolean hardCollidable
     ) {
         synchronized (nativeContext) {
-            nativeContext.ensureOpen();
-            try {
-                int status = (int) updateEntityState.invokeExact(
-                        nativeContext.address,
-                        nativeId,
-                        selectable ? 1 : 0,
-                        passenger ? 1 : 0,
-                        vanillaEntityPush ? 1 : 0,
-                        allowsDeferredVelocityWrites ? 1 : 0,
-                        bodySlot,
-                        hardCollidable ? 1 : 0
-                );
-                checkStatus("update native entity", status);
-            } catch (Throwable failure) {
-                throw callFailure("FFM updateEntityState call failed", failure);
-            }
+            nativeContext.indexUpdates().state(nativeId, selectable, passenger,
+                    vanillaEntityPush, allowsDeferredVelocityWrites, hardCollidable);
         }
     }
 
     public static void updateEntityTeam(Context nativeContext, int nativeId,
                                        int teamId, int collisionRule, long queryEpoch) {
         synchronized (nativeContext) {
-            nativeContext.ensureOpen();
-            try {
-                checkStatus("update native entity team", (int) updateEntityTeam.invokeExact(
-                        nativeContext.address, nativeId, teamId, collisionRule, queryEpoch));
-            } catch (Throwable failure) {
-                throw callFailure("FFM updateEntityTeam call failed", failure);
-            }
+            nativeContext.indexUpdates().team(nativeId, teamId, collisionRule, queryEpoch);
         }
     }
 
     public static void updateEntityBounds(Context nativeContext, int nativeId, AABB entityBounds) {
         synchronized (nativeContext) {
-            MemorySegment boundsBuffer = prepareEntityBounds(nativeContext, nativeId, entityBounds);
-            try {
-                checkStatus("update entity bounds", (int) updateEntityBounds.invokeExact(
-                        nativeContext.address, nativeId, boundsBuffer));
-            } catch (Throwable failure) {
-                throw callFailure("Persistent entity bounds update failed", failure);
-            }
+            nativeContext.indexUpdates().bounds(nativeId, entityBounds);
         }
     }
 
@@ -270,40 +192,19 @@ public final class FFMBackend {
             int sectionZ
     ) {
         synchronized (nativeContext) {
-            nativeContext.ensureOpen();
-            try { checkStatus("update persistent entity section", (int) updateEntitySection.invokeExact(
-                    nativeContext.address,
-                    nativeId,
-                    sectionX,
-                    sectionY,
-                    sectionZ
-            )); }
-            catch (Throwable failure) { throw callFailure("Persistent entity section update failed", failure); }
+            nativeContext.indexUpdates().section(nativeId, sectionX, sectionY, sectionZ);
         }
     }
 
     public static void invalidateEntityPushEligibilityCache(Context nativeContext, int nativeId) {
         synchronized (nativeContext) {
-            nativeContext.ensureOpen();
-            try {
-                int status = (int) invalidateEntityPushEligibilityCache.invokeExact(nativeContext.address, nativeId);
-                checkStatus("invalidate native entity push-eligibility cache", status);
-            } catch (Throwable failure) {
-                throw callFailure("FFM invalidateEntityPushEligibilityCache call failed", failure);
-            }
+            nativeContext.indexUpdates().invalidate(nativeId);
         }
     }
 
     public static void invalidatePushEligibilityCacheFields(Context nativeContext, int fieldsToInvalidate) {
         synchronized (nativeContext) {
-            nativeContext.ensureOpen();
-            try {
-                int status = (int) invalidatePushEligibilityCacheFields.invokeExact(
-                        nativeContext.address, fieldsToInvalidate);
-                checkStatus("invalidate native push eligibility fields", status);
-            } catch (Throwable failure) {
-                throw callFailure("FFM invalidatePushEligibilityCacheFields call failed", failure);
-            }
+            nativeContext.indexUpdates().invalidateFields(fieldsToInvalidate);
         }
     }
 
@@ -425,7 +326,7 @@ public final class FFMBackend {
                 }
                 QueryResult result = nativeContext.queryResult;
                 result.offset = 3;
-                result.bodyOffset = 3 + nativeContext.outputCapacity;
+                result.requiredFieldsOffset = 3 + nativeContext.outputCapacity;
                 result.size = resultSize;
                 result.metadataRequired = nativeContext.outputBuffer.get(JAVA_INT, 0) != 0;
                 result.pushableCount = nativeContext.outputBuffer.get(JAVA_INT, Integer.BYTES);
@@ -538,11 +439,9 @@ public final class FFMBackend {
         Linker linker = Linker.nativeLinker();
         nativeArena = Arena.global();
         SymbolLookup library = SymbolLookup.libraryLookup(extractedLibrary.getAbsolutePath(), nativeArena);
-        blockScan = linker.downcallHandle(library.find("scanCollisionBlocks").orElseThrow(() -> missingSymbol("scanCollisionBlocks")),
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
         createContextHandle = linker.downcallHandle(
                 library.find("createCollisionContext").orElseThrow(() -> missingSymbol("createCollisionContext")),
-                FunctionDescriptor.of(ADDRESS)
+                FunctionDescriptor.of(ADDRESS, ADDRESS)
         );
         lastNativeExceptionHandle = linker.downcallHandle(
                 library.find("lastNativeException").orElseThrow(() -> missingSymbol("lastNativeException")),
@@ -559,33 +458,8 @@ public final class FFMBackend {
         );
         removeEntity = linker.downcallHandle(library.find("removeCollisionEntity").orElseThrow(),
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
-        updateEntitySection = linker.downcallHandle(
-                library.find("updateCollisionEntitySection").orElseThrow(),
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT,
-                        JAVA_INT, JAVA_INT, JAVA_INT)
-        );
-        FunctionDescriptor updateEntityDescriptor = FunctionDescriptor.of(
-                JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT,
-                JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
-        updateEntityState = linker.downcallHandle(
-                library.find("updateCollisionEntityState")
-                        .orElseThrow(() -> missingSymbol("updateCollisionEntityState")), updateEntityDescriptor);
-        updateEntityTeam = linker.downcallHandle(
-                library.find("updateCollisionEntityTeam").orElseThrow(() -> missingSymbol("updateCollisionEntityTeam")),
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG));
-        updateEntityBounds = linker.downcallHandle(
-                library.find("updateCollisionEntityBounds").orElseThrow(),
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
-        invalidateEntityPushEligibilityCache = linker.downcallHandle(
-                library.find("invalidateEntityPushEligibilityCache")
-                        .orElseThrow(() -> missingSymbol("invalidateEntityPushEligibilityCache")),
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT)
-        );
-        invalidatePushEligibilityCacheFields = linker.downcallHandle(
-                library.find("invalidatePushEligibilityCacheFields")
-                        .orElseThrow(() -> missingSymbol("invalidatePushEligibilityCacheFields")),
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT)
-        );
+        flushUpdates = linker.downcallHandle(library.find("flushCollisionUpdates").orElseThrow(),
+                FunctionDescriptor.of(JAVA_INT, ADDRESS));
         queryHard = linker.downcallHandle(
                 library.find("queryHardCollisionEntities")
                         .orElseThrow(() -> missingSymbol("queryHardCollisionEntities")),
@@ -641,12 +515,6 @@ public final class FFMBackend {
                 library.find("executePushRun").orElseThrow(() -> missingSymbol("executePushRun")),
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT)
         );
-        movement = linker.downcallHandle(
-                library.find("solveMovement").orElseThrow(() -> missingSymbol("solveMovement")),
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
-        prepareMovement = linker.downcallHandle(
-                library.find("prepareMovement").orElseThrow(() -> missingSymbol("prepareMovement")),
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS), Linker.Option.critical(false));
     }
 
     private static void checkStatus(String operation, int status) {
@@ -706,25 +574,19 @@ public final class FFMBackend {
     private static void resetHandles() {
         CONTEXTS.clear();
         nativeArena = null;
-        blockScan = null;
         createContextHandle = null;
         destroyContextHandle = null;
         lastNativeExceptionHandle = null;
-        insertEntity = removeEntity = updateEntitySection = null;
-        updateEntityState = updateEntityTeam = null;
-        updateEntityBounds = null;
-        invalidateEntityPushEligibilityCache = null;
-        invalidatePushEligibilityCacheFields = null;
+        insertEntity = removeEntity = flushUpdates = null;
         queryHard = null;
         queryEntities = null;
         queryPushable = null;
         executeRun = null;
-        movement = null;
-        prepareMovement = null;
     }
 
     public static final class Context implements AutoCloseable {
         private MemorySegment address;
+        private final IndexUpdates updates;
         private Arena outputArena;
         private MemorySegment outputBuffer = MemorySegment.NULL;
         private MemorySegment nativePushBuffer = MemorySegment.NULL;
@@ -733,8 +595,23 @@ public final class FFMBackend {
         private int outputCapacity;
         private final QueryResult queryResult = new QueryResult();
 
-        private Context(MemorySegment address) {
+        private Context(MemorySegment address, IndexUpdates updates) {
             this.address = address;
+            this.updates = updates;
+        }
+
+        private IndexUpdates indexUpdates() {
+            ensureOpen();
+            // Usually a query consumes the records. Bound memory even in worlds
+            // that keep changing entities without issuing any spatial queries.
+            if (updates.full()) {
+                try {
+                    checkStatus("flush shared index updates", (int) flushUpdates.invokeExact(address));
+                } catch (Throwable failure) {
+                    throw callFailure("FFM shared index publication failed", failure);
+                }
+            }
+            return updates;
         }
 
         private void ensureOpen() {
@@ -779,6 +656,7 @@ public final class FFMBackend {
             } catch (Throwable failure) {
                 throw callFailure("Failed to destroy an FFM collision context", failure);
             } finally {
+                updates.close();
                 if (outputArena != null) {
                     outputArena.close();
                     outputArena = null;
@@ -799,7 +677,7 @@ public final class FFMBackend {
         private MemorySegment output = MemorySegment.NULL;
         private MemorySegment nativePushFlags = MemorySegment.NULL;
         private int offset;
-        private int bodyOffset;
+        private int requiredFieldsOffset;
         private int size;
         private boolean metadataRequired;
         private int pushableCount;
@@ -832,14 +710,13 @@ public final class FFMBackend {
         }
 
         int requiredFields(int index) {
-            return output.get(JAVA_INT, (long) (bodyOffset + index) * Integer.BYTES);
+            return output.get(JAVA_INT, (long) (requiredFieldsOffset + index) * Integer.BYTES);
         }
 
-        void copyBodiesTo(int[] bodySlots, int[] nativePushFlags) {
+        void copyPushCandidatesTo(int[] nativeIds, int[] nativePushFlags) {
             if (metadataRequired || offset != 3) throw new IllegalStateException("No resolved push batch");
             if (size == 0) return;
-            // Fixed-capacity regions let native fill IDs/slots/flags together, without a second traversal.
-            MemorySegment.copy(output, JAVA_INT, (long) bodyOffset * Integer.BYTES, bodySlots, 0, size);
+            MemorySegment.copy(output, JAVA_INT, (long) offset * Integer.BYTES, nativeIds, 0, size);
             MemorySegment.copy(this.nativePushFlags, JAVA_INT, 0, nativePushFlags, 0, size);
         }
     }

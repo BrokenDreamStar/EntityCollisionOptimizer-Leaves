@@ -1,7 +1,7 @@
 package org.edtp.entitycollisionoptimizer.collision;
 
-import org.edtp.entitycollisionoptimizer.natives.CollisionStateTable;
 import net.minecraft.world.phys.Vec3;
+import org.edtp.entitycollisionoptimizer.natives.CollisionStateTable;
 
 /** Shared body access boundary, including field accessors merged into Entity by other mixins. */
 public interface CollisionBodyAccess {
@@ -10,13 +10,11 @@ public interface CollisionBodyAccess {
     boolean eco$readNeedsSync();
     void eco$writeNeedsSync(boolean value);
     void eco$writeNoPhysics(boolean value);
-    Vec3 eco$readPosition();
     void eco$writePosition(Vec3 value);
-    java.lang.foreign.MemorySegment eco$positionBody();
-    net.minecraft.world.phys.AABB eco$readBounds();
-    void eco$writeBounds(net.minecraft.world.phys.AABB value);
-    java.lang.foreign.MemorySegment eco$movementBody();
     void eco$invalidatePushState();
+
+    /** Current owner-qualified slot, or -1 when this table does not own the body. */
+    int eco$boundBodySlot(CollisionStateTable table);
     void eco$bindBody(CollisionStateTable table, int slot);
     void eco$detachBody(CollisionStateTable table, int slot);
 }

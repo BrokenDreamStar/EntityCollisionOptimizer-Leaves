@@ -11,6 +11,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.edtp.entitycollisionoptimizer.EntityCollisionOptimizer;
+import org.edtp.entitycollisionoptimizer.collision.blocks.BlockCollisionQuery;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,7 +26,7 @@ final class BlockShapeParity {
         var originalBlockEntity = level.getBlockEntity(pos);
         Entity entity = CollisionTestSupport.spawnZombie(helper, new Vec3(3.5, 3, 3.5));
         int count = 0;
-        int nativeComparisons = 0;
+        int clippingComparisons = 0;
         var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<VoxelShape, Boolean>());
         try {
             for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
@@ -35,7 +36,7 @@ final class BlockShapeParity {
                 BlockMaskParity.checkRow(helper, section.getStates(), pos.getY() & 15, pos.getZ() & 15);
                 compare(helper, entity, new AABB(pos).inflate(0.2), state.toString());
                 var localShape = CollisionContext.of(entity).getCollisionShape(state, level, pos);
-                if (seen.add(localShape)) nativeComparisons += NativeVoxelParity.compare(helper, localShape, state.toString());
+                if (seen.add(localShape)) clippingComparisons += MovementClippingParity.compare(helper, localShape, state.toString());
                 count++;
             }
             BlockMaskParity.verify(helper, section.getStates());
@@ -48,7 +49,7 @@ final class BlockShapeParity {
             entity.discard();
         }
         EntityCollisionOptimizer.LOGGER.info("ECO_BLOCK_SHAPE_PARITY states={} ordered_shapes=exact result=passed", count);
-        EntityCollisionOptimizer.LOGGER.info("ECO_NATIVE_VOXEL_PARITY unique_shapes={} bitwise_comparisons={} result=passed", seen.size(), nativeComparisons);
+        EntityCollisionOptimizer.LOGGER.info("ECO_JAVA_CLIPPING_PARITY unique_shapes={} bitwise_comparisons={} result=passed", seen.size(), clippingComparisons);
     }
 
     static void compare(GameTestHelper helper, Entity entity, AABB box, String label) {
@@ -56,6 +57,8 @@ final class BlockShapeParity {
         List<VoxelShape> expected = new ArrayList<>();
         var cursor = new BlockCollisions<VoxelShape>(entity.level(), context, box, false, (pos, shape) -> shape);
         cursor.forEachRemaining(expected::add);
+        helper.assertValueEqual(BlockCollisionQuery.intersects(entity.level(), context, box),
+                expected.stream().anyMatch(shape -> !shape.isEmpty()), label + " block existence query");
         List<VoxelShape> actual = BlockShapeCapture.collect(entity.level(), context, box);
         helper.assertValueEqual(actual.size(), expected.size(), label + " collider count");
         for (int index = 0; index < expected.size(); index++) {

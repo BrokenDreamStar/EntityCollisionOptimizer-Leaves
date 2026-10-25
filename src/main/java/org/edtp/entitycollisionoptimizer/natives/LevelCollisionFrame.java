@@ -3,6 +3,7 @@ package org.edtp.entitycollisionoptimizer.natives;
 import org.edtp.entitycollisionoptimizer.collision.CollisionCacheEpochs;
 import org.edtp.entitycollisionoptimizer.collision.CollisionCacheState;
 import org.edtp.entitycollisionoptimizer.collision.VanillaMethodDetector;
+import org.edtp.entitycollisionoptimizer.collision.blocks.MovementColliders;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
@@ -174,27 +175,24 @@ final class LevelCollisionFrame {
                 : (count == matches.length ? matches : Arrays.copyOf(matches, count));
     }
 
-    synchronized void addHardCubes(int[] hardIds, NativeShapeBatch shapes) {
+    synchronized void collectHardColliders(int[] hardIds, MovementColliders shapes) {
         for (int nativeId : hardIds) {
             Entity target = ids.getEntity(nativeId);
             if (target == null) {
                 throw new IllegalStateException("Native hard collision cube requested unknown entity " + nativeId);
             }
-            shapes.addCube(bodies.movementRow(bodies.bindBody(target)));
+            shapes.addBounds(target.getBoundingBox());
         }
     }
 
-    /** EntitySectionStorage.getEntities via the native index. */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    synchronized void getEntities(EntityTypeTest type, AABB box, AbortableIterationConsumer consumer) {
-        FFMBackend.QueryResult result = FFMBackend.queryEntities(nativeContext, box, ids.nativeIdCapacity());
+    synchronized <T extends Entity> void getEntities(
+            EntityTypeTest<Entity, T> type, AABB box, AbortableIterationConsumer<T> consumer) {
+        var result = FFMBackend.queryEntities(nativeContext, box, ids.nativeIdCapacity());
         int count = result.size();
         int[] snapshot = snapshot(result);
         try {
             for (int index = 0; index < count; index++) {
-                int nativeId = snapshot[index];
-                Entity entity = requireEntity(nativeId);
-                Object candidate = type.tryCast(entity);
+                T candidate = type.tryCast(requireEntity(snapshot[index]));
                 if (candidate != null && consumer.accept(candidate).shouldAbort()) break;
             }
         } finally {
@@ -277,21 +275,23 @@ final class LevelCollisionFrame {
             Team.CollisionRule sourceRule,
             boolean sourceUsesVanillaDoPush
     ) {
+        return queryPushable(source, source.getBoundingBox(), sourceTeam, sourceRule,
+                sourceUsesVanillaDoPush && VanillaMethodDetector.pushCapabilities(source).deferredVelocityWrites());
+    }
+
+    private FFMBackend.QueryResult queryPushable(Entity excluded, AABB queryBounds,
+            PlayerTeam sourceTeam, Team.CollisionRule sourceRule, boolean sourceNativePushEligible) {
         // Ordinary miss retries share an epoch; a changed world restarts with a fresh one.
         long queryEpoch = ++pushQueryEpoch;
-        AABB sourceBounds = source.getBoundingBox();
         int sourceTeamId = assignTeamId(sourceTeam);
         int sourceRuleCode = collisionRuleCode(sourceRule);
-        boolean sourceNativePushEligible = sourceUsesVanillaDoPush
-                && VanillaMethodDetector.allowsDeferredVelocityWrites(source);
         while (true) {
             invalidateStalePushEligibility();
-            int sourceNativeId = ids.getNativeId(source);
-            if (sourceNativeId >= 0) bodies.bindBody(source);
+            int excludedNativeId = excluded == null ? -1 : ids.getNativeId(excluded);
             FFMBackend.QueryResult result = FFMBackend.queryPushable(
                     nativeContext,
-                    sourceBounds,
-                    sourceNativeId,
+                    queryBounds,
+                    excludedNativeId,
                     sourceTeamId,
                     sourceRuleCode,
                     sourceNativePushEligible,
@@ -319,6 +319,17 @@ final class LevelCollisionFrame {
         }
     }
 
+    /** Query-only counterpart of PushBatch: no body binding or velocity-write lease. */
+    synchronized List<Entity> getPushableEntities(Entity excluded, AABB queryBounds,
+            PlayerTeam sourceTeam, Team.CollisionRule sourceRule) {
+        FFMBackend.QueryResult result = queryPushable(excluded, queryBounds, sourceTeam, sourceRule, false);
+        List<Entity> entities = new ArrayList<>(result.size());
+        // Resolve every ID before returning to caller callbacks, which may remove/reuse IDs
+        // or issue another query against the same native output buffer.
+        for (int index = 0; index < result.size(); index++) entities.add(requireEntity(result.get(index)));
+        return entities;
+    }
+
     private int[] metadataSnapshot(FFMBackend.QueryResult result) {
         int required = result.size() * 2;
         int[] requests = metadataQuerySnapshots.pollFirst();
@@ -342,7 +353,7 @@ final class LevelCollisionFrame {
             batch = new PushBatch(nativeContext, bodies, this::recycle);
         }
         try {
-            batch.prepare(result);
+            batch.prepare(result, ids, source);
             return batch;
         } catch (RuntimeException failure) {
             batch.close();
@@ -376,10 +387,11 @@ final class LevelCollisionFrame {
             selectableValues[nativeId] = (byte) (selectable ? 1 : 0);
             selectableEntityRevisions[nativeId] = entityRevision;
             selectableBlockRevisions[nativeId] = blockRevision;
+            var pushCapabilities = VanillaMethodDetector.pushCapabilities(entity);
             FFMBackend.updateEntityState(nativeContext, nativeId, selectable, passenger,
-                    VanillaMethodDetector.usesVanillaEntityPush(entity),
-                    VanillaMethodDetector.allowsDeferredVelocityWrites(entity),
-                    bodies.bindBody(entity), hardCollidable);
+                    pushCapabilities.vanillaEntityPush(),
+                    pushCapabilities.deferredVelocityWrites(),
+                    hardCollidable);
         }
         if ((requiredFields & METADATA_TEAM) != 0 && selectableValues[nativeId] != 0) {
             long teamRevision = CollisionCacheEpochs.teamRevision();

@@ -48,10 +48,10 @@ public abstract class MoonriseEntityQueryMixin {
             at = @At("HEAD"),
             cancellable = true
     )
-    private void eco$nativeTypedQuery(
-            EntityTypeTest<Entity, ?> type,
+    private <T extends Entity> void eco$nativeTypedQuery(
+            EntityTypeTest<Entity, T> type,
             AABB box,
-            AbortableIterationConsumer<?> consumer,
+            AbortableIterationConsumer<T> consumer,
             CallbackInfo ci
     ) {
         EntityLookup self = (EntityLookup) (Object) this;
@@ -114,11 +114,11 @@ public abstract class MoonriseEntityQueryMixin {
             at = @At("HEAD"),
             cancellable = true
     )
-    private void eco$nativeByTypeList(
-            EntityType<?> type,
+    private <T extends Entity> void eco$nativeByTypeList(
+            EntityType<T> type,
             AABB box,
-            List<?> into,
-            Predicate<?> predicate,
+            List<? super T> into,
+            Predicate<? super T> predicate,
             CallbackInfo ci
     ) {
         EntityLookup self = (EntityLookup) (Object) this;
@@ -127,9 +127,9 @@ public abstract class MoonriseEntityQueryMixin {
         }
         QueryHookState.countServed();
         // EntityType itself is the exact-type EntityTypeTest.
-        CollisionFrame.getEntities(eco$level(self), (EntityTypeTest) type, box, (AbortableIterationConsumer<Object>) casted -> {
-            if (predicate == null || ((Predicate<Object>) predicate).test(casted)) {
-                ((List<Object>) into).add(casted);
+        CollisionFrame.getEntities(eco$level(self), type, box, casted -> {
+            if (predicate == null || predicate.test(casted)) {
+                into.add(casted);
             }
             return AbortableIterationConsumer.Continuation.CONTINUE;
         });
@@ -141,12 +141,12 @@ public abstract class MoonriseEntityQueryMixin {
             at = @At("HEAD"),
             cancellable = true
     )
-    private void eco$nativeByClassList(
-            Class<?> clazz,
+    private <T extends Entity> void eco$nativeByClassList(
+            Class<? extends T> clazz,
             Entity except,
             AABB box,
-            List<?> into,
-            Predicate<?> predicate,
+            List<? super T> into,
+            Predicate<? super T> predicate,
             CallbackInfo ci
     ) {
         EntityLookup self = (EntityLookup) (Object) this;
@@ -154,9 +154,9 @@ public abstract class MoonriseEntityQueryMixin {
             return;
         }
         QueryHookState.countServed();
-        CollisionFrame.getEntities(eco$level(self), EntityTypeTest.forClass((Class) clazz), box, (AbortableIterationConsumer<Object>) casted -> {
-            if (casted != except && (predicate == null || ((Predicate<Object>) predicate).test(casted))) {
-                ((List<Object>) into).add(casted);
+        CollisionFrame.getEntities(eco$level(self), EntityTypeTest.forClass(clazz), box, casted -> {
+            if (casted != except && (predicate == null || predicate.test(casted))) {
+                into.add(casted);
             }
             return AbortableIterationConsumer.Continuation.CONTINUE;
         });

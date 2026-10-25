@@ -10,6 +10,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.scores.PlayerTeam;
 import net.minecraft.world.scores.Team;
 import org.edtp.entitycollisionoptimizer.collision.CollisionCacheState;
+import org.edtp.entitycollisionoptimizer.collision.blocks.MovementColliders;
 
 import java.util.List;
 import java.util.Set;
@@ -64,9 +65,9 @@ public final class CollisionFrame {
     }
 
     /** Vanilla-shaped box queries served through the native index. */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    public static void getEntities(ServerLevel level, EntityTypeTest type, AABB box,
-            AbortableIterationConsumer consumer) {
+    public static <T extends Entity> void getEntities(
+            ServerLevel level, EntityTypeTest<Entity, T> type, AABB box,
+            AbortableIterationConsumer<T> consumer) {
         frameFor(level).getEntities(type, box, consumer);
     }
 
@@ -121,8 +122,8 @@ public final class CollisionFrame {
         return frameFor(source).hardCollisionIds(source, scan);
     }
 
-    public static void addHardCubes(Entity source, int[] hardIds, NativeShapeBatch shapes) {
-        frameFor(source).addHardCubes(hardIds, shapes);
+    public static void collectHardColliders(Entity source, int[] hardIds, MovementColliders shapes) {
+        if (hardIds.length != 0) frameFor(source).collectHardColliders(hardIds, shapes);
     }
 
     public static List<VoxelShape> getEntityCollisions(ServerLevel level, Entity entity, AABB box) {
@@ -132,6 +133,12 @@ public final class CollisionFrame {
     public static PushBatch collectPushable(LivingEntity source, PlayerTeam sourceTeam,
                                             Team.CollisionRule sourceRule, boolean sourceUsesVanillaDoPush) {
         return frameFor(source).collectPushable(source, sourceTeam, sourceRule, sourceUsesVanillaDoPush);
+    }
+
+    /** Ordered server-side EntitySelector.pushableBy query, with the factory-captured team and rule. */
+    public static List<Entity> getPushableEntities(ServerLevel level, Entity excluded, AABB queryBounds,
+            PlayerTeam sourceTeam, Team.CollisionRule sourceRule) {
+        return frameFor(level).getPushableEntities(excluded, queryBounds, sourceTeam, sourceRule);
     }
 
     private static LevelCollisionFrame frameFor(Entity entity) {
