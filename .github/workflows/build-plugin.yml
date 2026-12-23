@@ -15,12 +15,12 @@ permissions:
 
 jobs:
   resolve-matrix:
-    name: Resolve version branches & runtimes
+    name: Resolve version branches
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
-      - name: Discover branches and runtime releases
+      - name: Discover target branches
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,30 +54,20 @@ jobs:
               else:
                   versions = default_versions
 
-          def gh_json(endpoint):
-              out = subprocess.check_output(["gh", "api", "--paginate", endpoint], text=True)
-              # --paginate on array endpoints may concatenate JSON arrays across pages
-              decoder = json.JSONDecoder()
-              idx, items = 0, []
-              s = out.strip()
-              while idx < len(s):
-                  obj, end = decoder.raw_decode(s, idx)
-                  items.extend(obj if isinstance(obj, list) else [obj])
-                  idx = end
-                  while idx < len(s) and s[idx].isspace():
-                      idx += 1
-              return items
-
-          branches = {b["name"] for b in gh_json(f"repos/{repo}/branches")}
-          releases = gh_json(f"repos/{repo}/releases")
-
-          def ver_key(tag):
-              nums = re.findall(r"\d+", tag)
-              return tuple(int(n) for n in nums)
+          out = subprocess.check_output(["gh", "api", "--paginate", f"repos/{repo}/branches"], text=True)
+          decoder = json.JSONDecoder()
+          idx, branch_objs = 0, []
+          s = out.strip()
+          while idx < len(s):
+              obj, end = decoder.raw_decode(s, idx)
+              branch_objs.extend(obj if isinstance(obj, list) else [obj])
+              idx = end
+              while idx < len(s) and s[idx].isspace():
+                  idx += 1
+          branches = {b["name"] for b in branch_objs}
 
           include = []
           missing = []
-
           for mc in versions:
               branch = f"leaves-{mc}"
               if branch not in branches:
@@ -87,42 +77,8 @@ jobs:
                   else:
                       print(f"::warning::Skipping {mc}: {msg}")
                   continue
-
-              candidates = [
-                  r for r in releases
-                  if r.get("tag_name") == f"runtime-{mc}"
-                  or r.get("tag_name", "").startswith(f"runtime-{mc}.")
-              ]
-              candidates.sort(key=lambda r: ver_key(r["tag_name"]), reverse=True)
-
-              chosen_tag, chosen_asset = None, None
-              for rel in candidates:
-                  jars = [a["name"] for a in rel.get("assets", []) if a["name"].endswith(".jar")]
-                  leaves_jars = [n for n in jars if n.startswith("leaves-")]
-                  picked = (leaves_jars or jars or [None])[0]
-                  if picked:
-                      chosen_tag = rel["tag_name"]
-                      chosen_asset = picked
-                      break
-
-              if not chosen_tag:
-                  msg = (
-                      f"No runtime-{mc} (or runtime-{mc}.x) release with a leaves-*.jar asset found. "
-                      f"Upload a leavesclip jar to release tag 'runtime-{mc}' to enable {mc} builds."
-                  )
-                  if require_all:
-                      missing.append(msg)
-                  else:
-                      print(f"::warning::Skipping {mc}: {msg}")
-                  continue
-
-              include.append({
-                  "mc": mc,
-                  "branch": branch,
-                  "runtime_tag": chosen_tag,
-                  "runtime_asset": chosen_asset,
-              })
-              print(f"Resolved MC {mc}: branch={branch}, runtime={chosen_tag}/{chosen_asset}")
+              include.append({"mc": mc, "branch": branch})
+              print(f"Resolved MC {mc}: branch={branch}")
 
           if missing:
               for m in missing:
@@ -222,16 +178,6 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Download Leaves runtime (${{ matrix.runtime_tag }})
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "${{ matrix.runtime_tag }}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern "${{ matrix.runtime_asset }}" \
-            --dir "$RUNNER_TEMP" \
-            --clobber
-
       - name: Download x64 natives
         uses: actions/download-artifact@v8
         with:
@@ -252,10 +198,10 @@ jobs:
           mv x64-natives/linux-x64 native/out/linux-x64
           rm -rf x64-natives
 
-      - name: Build plugin jar
+      - name: Build plugin jar (Paper official core + Maven Mixin)
         run: |
           command -v zsh >/dev/null || (sudo apt-get update && sudo apt-get install -y zsh)
-          SKIP_HOST_NATIVE=1 LEAVES_JAR="$RUNNER_TEMP/${{ matrix.runtime_asset }}" zsh leaves/build-plugin.sh
+          SKIP_HOST_NATIVE=1 zsh leaves/build-plugin.sh
 
       - name: Upload jar
         uses: actions/upload-artifact@v7
