@@ -94,8 +94,8 @@ jobs:
               fh.write(f"matrix={matrix_json}\n")
           PY
 
-  x64-natives:
-    name: Cross-compile x64 natives (Windows & Linux)
+  natives:
+    name: Cross-compile natives (Windows x64, Linux x64, macOS arm64)
     needs: resolve-matrix
     runs-on: windows-latest
     steps:
@@ -111,57 +111,31 @@ jobs:
       - name: Set up MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Build the x64 native libraries
+      - name: Build Windows & Linux x64 native libraries
         run: .\gradlew.bat prepareNativeResources --no-daemon
 
-      - name: Upload the x64 natives
+      - name: Cross-compile macOS arm64 native library
+        working-directory: native
+        shell: cmd
+        run: >-
+          call "%CD%\env\add_env.bat" &&
+          call "%AR_TOOLCHAIN%\bin\arm64-apple-macos-cmake.bat" -DCMAKE_BUILD_TYPE=Release -DECO_NATIVE_SYMBOLS=OFF -DECO_NATIVE_AVX2=ON "%CD%" -B "%CD%\out\entity-collision-optimizer\macos-arm64" &&
+          call "%AR_TOOLCHAIN%\bin\cmake-build.bat" "%CD%\out\entity-collision-optimizer\macos-arm64"
+
+      - name: Upload compiled natives
         uses: actions/upload-artifact@v7
         with:
-          name: natives-x64
-          path: native/out/entity-collision-optimizer/
-          if-no-files-found: error
-          retention-days: 7
-
-  macos-arm64-native:
-    name: Compile macOS arm64 native
-    needs: resolve-matrix
-    runs-on: macos-latest
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-
-      - name: Build macOS arm64 native library
-        run: |
-          mkdir -p native/out/macos-arm64
-          clang++ -target arm64-apple-macos11 -std=c++20 -O3 -DNDEBUG -fPIC -fno-rtti -fomit-frame-pointer -pthread \
-            -DAR_DARWIN -DAR_AARCH64 -mcpu=apple-m1 \
-            -fvisibility=hidden -fvisibility-inlines-hidden -ffp-contract=off \
-            -Wno-deprecated-declarations \
-            -Inative/src -Inative/include \
-            -dynamiclib \
-            -o native/out/macos-arm64/libEntityCollisionOptimizer.dylib \
-            native/src/native_error.cpp \
-            native/src/state/context_api.cpp \
-            native/src/state/index_updates.cpp \
-            native/src/state/persistent_index.cpp \
-            native/src/spatial/spatial_index.cpp \
-            native/src/spatial/section_index.cpp \
-            native/src/query/collision_rules.cpp \
-            native/src/query/query_api.cpp \
-            native/src/motion/push_run.cpp \
-            -Wl,-undefined,error -Wl,-dead_strip
-
-      - name: Upload macOS arm64 native
-        uses: actions/upload-artifact@v7
-        with:
-          name: native-macos-arm64
-          path: native/out/macos-arm64/
+          name: natives-all
+          path: |
+            native/out/entity-collision-optimizer/win-x64/*.dll
+            native/out/entity-collision-optimizer/linux-x64/*.so
+            native/out/entity-collision-optimizer/macos-arm64/*.dylib
           if-no-files-found: error
           retention-days: 7
 
   package:
     name: Package plugin jar (MC ${{ matrix.mc }})
-    needs: [ resolve-matrix, x64-natives, macos-arm64-native ]
+    needs: [ resolve-matrix, natives ]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -178,25 +152,19 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Download x64 natives
+      - name: Download compiled natives
         uses: actions/download-artifact@v8
         with:
-          name: natives-x64
-          path: x64-natives
-
-      - name: Download macOS arm64 native
-        uses: actions/download-artifact@v8
-        with:
-          name: native-macos-arm64
-          path: native/out/macos-arm64
+          name: natives-all
+          path: all-natives
 
       - name: Assemble native libraries
-        # macos-x64 targets Intel Macs only; Apple Silicon uses the arm64 native built above.
         run: |
           mkdir -p native/out
-          mv x64-natives/win-x64 native/out/windows-x64
-          mv x64-natives/linux-x64 native/out/linux-x64
-          rm -rf x64-natives
+          mv all-natives/win-x64 native/out/windows-x64
+          mv all-natives/linux-x64 native/out/linux-x64
+          mv all-natives/macos-arm64 native/out/macos-arm64
+          rm -rf all-natives
 
       - name: Build plugin jar (Paper official core + Maven Mixin)
         run: |
