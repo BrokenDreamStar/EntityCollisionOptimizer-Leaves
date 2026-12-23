@@ -12,9 +12,9 @@ import java.util.function.BooleanSupplier;
 @Mixin(ServerLevel.class)
 public abstract class ServerLevelMixin {
     @Inject(method = "<init>", at = @At("RETURN"))
-    /* Attach the entity storage to the server level after initialization */
-    private void entityCollisionOptimizer$attachEntityStorage(CallbackInfo ci) {
-        CollisionFrame.attach((ServerLevel) (Object) this);
+    /* Enable native query serving only after the level is fully constructed */
+    private void entityCollisionOptimizer$engageQueries(CallbackInfo ci) {
+        CollisionFrame.engage((ServerLevel) (Object) this);
     }
 
     /** Begin a collision frame before entity ticking of each tick */

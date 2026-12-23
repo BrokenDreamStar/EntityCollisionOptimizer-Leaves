@@ -9,13 +9,11 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.scores.PlayerTeam;
 import net.minecraft.world.scores.Team;
-import org.edtp.entitycollisionoptimizer.collision.EntitySectionStorageLevelBinding;
-import org.edtp.entitycollisionoptimizer.collision.blocks.MovementColliders;
 import org.edtp.entitycollisionoptimizer.collision.CollisionCacheState;
-import org.edtp.entitycollisionoptimizer.mixin.PersistentEntitySectionManagerAccessor;
-import org.edtp.entitycollisionoptimizer.mixin.ServerLevelAccessor;
+import org.edtp.entitycollisionoptimizer.collision.blocks.MovementColliders;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Consumer;
@@ -28,39 +26,27 @@ public final class CollisionFrame {
     // Use a concurrent map to allow for parallel ticking of multiple levels, as in Worldthreader.
     private static final ConcurrentMap<ServerLevel, LevelCollisionFrame> LEVEL_FRAMES =
             new ConcurrentHashMap<>();
+    private static final Set<ServerLevel> QUERY_LEVELS = ConcurrentHashMap.newKeySet();
     private CollisionFrame() {
     }
 
     public static void begin(ServerLevel level) {
-        attach(level);
         LEVEL_FRAMES.computeIfAbsent(level, ignored -> new LevelCollisionFrame()).begin(level);
     }
 
-    public static void attach(ServerLevel level) {
-        /* Get the private entity manager for the server level, implemented in ServerLevelAccessor.java */
-        ServerLevelAccessor levelAccess =
-                (ServerLevelAccessor) (Object) level;
-        var entityManager = levelAccess.eco$entityManager();
-
-        PersistentEntitySectionManagerAccessor managerAccess =
-                (PersistentEntitySectionManagerAccessor) (Object) entityManager;
-        var sectionStorage = managerAccess.eco$sectionStorage();
-
-        EntitySectionStorageLevelBinding storageBinding =
-                (EntitySectionStorageLevelBinding) (Object) sectionStorage;
-        storageBinding.eco$setQueryLevel(level);
+    /** Marks a fully constructed level as eligible for native query serving. */
+    public static void engage(ServerLevel level) {
+        QUERY_LEVELS.add(level);
     }
 
-    /** Bootstrap from the same per-section lists and visibility used by vanilla box queries. */
+    public static boolean queriesEnabled(ServerLevel level) {
+        return QUERY_LEVELS.contains(level);
+    }
+
+    /** Bootstrap from the level's tracked entities (Leaves/Moonrise entity lookup); tracking callbacks own membership afterwards. */
     static void forEachSectionEntity(ServerLevel level, Consumer<Entity> consumer) {
-        ServerLevelAccessor levelAccess = (ServerLevelAccessor) (Object) level;
-        PersistentEntitySectionManagerAccessor managerAccess =
-                (PersistentEntitySectionManagerAccessor) (Object) levelAccess.eco$entityManager();
-        var sectionStorage = managerAccess.eco$sectionStorage();
-        for (long chunkKey : sectionStorage.getAllChunksWithExistingSections()) {
-            sectionStorage.getExistingSectionsInChunk(chunkKey)
-                    .filter(section -> section.getStatus().isAccessible())
-                    .forEach(section -> section.getEntities().forEach(entity -> consumer.accept((Entity) entity)));
+        for (Entity entity : level.getAllEntities()) {
+            consumer.accept(entity);
         }
     }
 
@@ -78,13 +64,14 @@ public final class CollisionFrame {
         LEVEL_FRAMES.clear();
     }
 
+    /** Vanilla-shaped box queries served through the native index. */
     public static <T extends Entity> void getEntities(
             ServerLevel level, EntityTypeTest<Entity, T> type, AABB box,
             AbortableIterationConsumer<T> consumer) {
         frameFor(level).getEntities(type, box, consumer);
     }
 
-    /** Untyped EntitySectionStorage.getEntities through the native index. */
+    /** Untyped vanilla-shaped box queries served through the native index. */
     @SuppressWarnings("rawtypes")
     public static void getEntities(ServerLevel level, AABB box,
             AbortableIterationConsumer consumer) {
