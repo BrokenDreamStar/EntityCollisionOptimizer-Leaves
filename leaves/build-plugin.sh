@@ -1,19 +1,18 @@
 #!/bin/zsh
 # Builds dist/EntityCollisionOptimizer-Leaves-<mod_version>.jar
-#   - mojmap classes compiled against the Leaves runtime (no Fabric remap)
+#   - mojmap classes compiled against the official Paper runtime + Maven Mixin/ASM (no Fabric remap)
 #   - every native library found under native/out/<platform>/, compiling the host platform
 #     unless SKIP_HOST_NATIVE=1
 #   - leaves-plugin.json descriptor (version & api-version from gradle.properties) + both mixin configs
 #
-# Classpath sources:
-#   SRV=<server dir>   reuse an installed Leaves server (auto-probes $HOME/Minecraft/Leaves<mc>*)
-#   LEAVES_JAR=<jar>   no server install: bootstrap from a leavesclip launcher jar; the
-#                      launcher also supplies the compile-time mixin/MixinExtras classes
+# Classpath sources (optional overrides; defaults to auto-downloading Paper + Maven Mixin):
+#   SRV=<server dir>         reuse an existing Paper/Leaves server directory
+#   SERVER_JAR=<jar>         bootstrap from a specific paperclip/leavesclip launcher jar
+#                            (LEAVES_JAR is also accepted as an alias)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# The plugin descriptor reports the upstream mod version and target Minecraft series.
 UPSTREAM_VERSION="$(sed -nE 's/^mod_version=(.*)$/\1/p' gradle.properties | tr -d '\r' | head -1)"
 MC_VERSION="$(sed -nE 's/^minecraft_version=(.*)$/\1/p' gradle.properties | tr -d '\r' | head -1)"
 if [[ -z "$UPSTREAM_VERSION" || -z "$MC_VERSION" ]]; then
@@ -22,33 +21,27 @@ if [[ -z "$UPSTREAM_VERSION" || -z "$MC_VERSION" ]]; then
 fi
 
 SRV="${SRV:-}"
-LEAVES_JAR="${LEAVES_JAR:-}"
-if [[ -z "$SRV" && -z "$LEAVES_JAR" ]]; then
-  srv_candidates=("$HOME/Minecraft/Leaves${MC_VERSION}".*(N/On) "$HOME/Minecraft/Leaves${MC_VERSION}"(N/))
-  SRV="${srv_candidates[1]:-}"
-fi
-if [[ -z "$SRV" && -z "$LEAVES_JAR" ]]; then
-  jar_candidates=(
-    "$ROOT/leaves/runtimes/leaves-${MC_VERSION}".*.jar(NOn)
-    "$ROOT/leaves/runtimes/leaves-${MC_VERSION}.jar"(N)
-    "$HOME/Minecraft/leaves-${MC_VERSION}".*.jar(NOn)
-    "$HOME/Minecraft/leaves-${MC_VERSION}.jar"(N)
-  )
-  LEAVES_JAR="${jar_candidates[1]:-}"
-fi
-
-BOOT="${BOOT_DIR:-$ROOT/build/bootstrap-$MC_VERSION}"
+LAUNCHER="${SERVER_JAR:-${LEAVES_JAR:-}}"
+BOOT="${BOOT_DIR:-$ROOT/build/bootstrap-paper-$MC_VERSION}"
+DEPS_DIR="${COMPILE_DEPS_DIR:-$ROOT/build/compile-deps}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 
-LAUNCHER="$LEAVES_JAR"
-if [[ -z "$LAUNCHER" && -n "$SRV" && -d "$SRV" ]]; then
-  launchers=("$SRV"/leaves-*.jar(N))
-  LAUNCHER="${launchers[1]:-}"
-fi
-if [[ -z "$LAUNCHER" ]]; then
-  print -u2 "error: no Leaves $MC_VERSION runtime found; set SRV=<Leaves server dir> or LEAVES_JAR=<leavesclip launcher jar>"
-  exit 1
-fi
+# Fetch compile-time Mixin, MixinExtras and ASM jars from Maven (cached across builds).
+mkdir -p "$DEPS_DIR"
+typeset -A MAVEN_JARS=(
+  "mixin-0.8.7.jar"              "https://repo.spongepowered.org/maven/org/spongepowered/mixin/0.8.7/mixin-0.8.7.jar"
+  "mixinextras-common-0.5.5.jar" "https://repo1.maven.org/maven2/io/github/llamalad7/mixinextras-common/0.5.5/mixinextras-common-0.5.5.jar"
+  "asm-9.11.1.jar"               "https://repo1.maven.org/maven2/org/ow2/asm/asm/9.11.1/asm-9.11.1.jar"
+  "asm-tree-9.11.1.jar"          "https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.11.1/asm-tree-9.11.1.jar"
+  "asm-commons-9.11.1.jar"       "https://repo1.maven.org/maven2/org/ow2/asm/asm-commons/9.11.1/asm-commons-9.11.1.jar"
+)
+for jar_file url in "${(@kv)MAVEN_JARS}"; do
+  if [[ ! -s "$DEPS_DIR/$jar_file" ]]; then
+    echo "> downloading compile dependency $jar_file"
+    curl -fsSL --retry 3 -o "$DEPS_DIR/$jar_file.tmp" "$url"
+    mv "$DEPS_DIR/$jar_file.tmp" "$DEPS_DIR/$jar_file"
+  fi
+done
 
 MOJMAP=""
 LIBS=""
@@ -56,25 +49,92 @@ if [[ -n "$SRV" && -d "$SRV/libraries" ]]; then
   mojmaps=("$SRV"/versions/*/*.jar(N))
   MOJMAP="${mojmaps[1]:-}"
   LIBS="$SRV/libraries"
+  if [[ -z "$LAUNCHER" ]]; then
+    launchers=("$SRV"/leaves-*.jar(N) "$SRV"/paper-*.jar(N))
+    LAUNCHER="${launchers[1]:-}"
+  fi
 fi
+
 if [[ -z "$MOJMAP" || -z "$LIBS" ]]; then
   mojmaps=("$BOOT/server"/versions/*/*.jar(N))
   MOJMAP="${mojmaps[1]:-}"
   LIBS="$BOOT/server/libraries"
   if [[ -z "$MOJMAP" || ! -d "$LIBS" ]]; then
-    echo "> bootstrapping the Leaves $MC_VERSION runtime (downloads vanilla, needs network)"
     mkdir -p "$BOOT/server"
-    ( cd "$BOOT/server" && java -Dleavesclip.patchonly=true -jar "$LAUNCHER" --nogui )
+    if [[ -z "$LAUNCHER" ]]; then
+      LAUNCHER="$BOOT/paperclip.jar"
+      if [[ ! -s "$LAUNCHER" ]]; then
+        echo "> fetching latest official Paper $MC_VERSION core from PaperMC Fill v3 API"
+        MC_TARGET="$MC_VERSION" OUT_JAR="$LAUNCHER" python3 - <<'PY'
+import hashlib, json, os, subprocess, sys
+
+mc = os.environ["MC_TARGET"]
+out_jar = os.environ["OUT_JAR"]
+ua = "EntityCollisionOptimizer-Leaves-Build/1.0"
+
+def get_json(url):
+    raw = subprocess.check_output(["curl", "-fsSL", "--retry", "3", "-A", ua, url], text=True)
+    return json.loads(raw)
+
+proj = get_json("https://fill.papermc.io/v3/projects/paper")
+versions_map = proj.get("versions", {})
+
+paper_ver = None
+if mc in versions_map:
+    candidates = versions_map[mc]
+    stable = [v for v in candidates if "-" not in v]
+    paper_ver = (stable or candidates)[0]
+else:
+    for group_list in versions_map.values():
+        if mc in group_list:
+            paper_ver = mc
+            break
+
+if not paper_ver:
+    sys.exit(f"error: no Paper version found for Minecraft {mc}")
+
+build = get_json(f"https://fill.papermc.io/v3/projects/paper/versions/{paper_ver}/builds/latest")
+dl = build["downloads"]["server:default"]
+url = dl["url"]
+expected_sha256 = dl["checksums"]["sha256"]
+print(f"  resolved Paper {paper_ver} build #{build['id']} ({dl['name']})")
+
+tmp_jar = out_jar + ".tmp"
+subprocess.check_call(["curl", "-fsSL", "--retry", "3", "-A", ua, "-o", tmp_jar, url])
+
+h = hashlib.sha256()
+with open(tmp_jar, "rb") as fh:
+    while chunk := fh.read(1024 * 256):
+        h.update(chunk)
+
+if h.hexdigest().lower() != expected_sha256.lower():
+    os.remove(tmp_jar)
+    sys.exit(f"error: sha256 mismatch for {dl['name']}")
+
+os.replace(tmp_jar, out_jar)
+PY
+      fi
+    fi
+
+    echo "> bootstrapping Paper/Mojang $MC_VERSION runtime (patchonly)"
+    ( cd "$BOOT/server" && java -Dpaperclip.patchonly=true -Dleavesclip.patchonly=true -jar "$LAUNCHER" --nogui )
     mojmaps=("$BOOT/server"/versions/*/*.jar(N))
     MOJMAP="${mojmaps[1]:-}"
     LIBS="$BOOT/server/libraries"
   fi
 fi
-echo "> version:     $UPSTREAM_VERSION (mc $MC_VERSION)"
-echo "> runtime jar: $MOJMAP"
-echo "> libraries:   $LIBS"
 
-CP="$MOJMAP:$LAUNCHER:$(find "$LIBS" -name '*.jar' | tr '\n' ':')"
+if [[ -z "$MOJMAP" || ! -d "$LIBS" ]]; then
+  print -u2 "error: failed to locate patched mojmap jar or libraries for Minecraft $MC_VERSION"
+  exit 1
+fi
+
+echo "> version:      $UPSTREAM_VERSION (mc $MC_VERSION)"
+echo "> runtime jar:  $MOJMAP"
+echo "> libraries:    $LIBS"
+echo "> mixin/asm:    $DEPS_DIR"
+
+CP="$MOJMAP:${LAUNCHER:+$LAUNCHER:}$(find "$DEPS_DIR" "$LIBS" -name '*.jar' | tr '\n' ':')"
 
 echo "> compiling java (release 25)"
 rm -rf build/plugin-classes && mkdir -p build/plugin-classes
@@ -104,7 +164,7 @@ if [[ "${SKIP_HOST_NATIVE:-0}" != "1" ]]; then
   case "$(uname -s)/$(uname -m)" in
     Darwin/arm64)
       mkdir -p native/out/macos-arm64
-      clang++ -std=c++20 -O3 -DNDEBUG -fPIC -fno-rtti -fomit-frame-pointer -pthread \
+      clang++ -target arm64-apple-macos11 -std=c++20 -O3 -DNDEBUG -fPIC -fno-rtti -fomit-frame-pointer -pthread \
         -DAR_DARWIN -DAR_AARCH64 -mcpu=apple-m1 \
         -fvisibility=hidden -fvisibility-inlines-hidden -ffp-contract=off \
         -Wno-deprecated-declarations \
