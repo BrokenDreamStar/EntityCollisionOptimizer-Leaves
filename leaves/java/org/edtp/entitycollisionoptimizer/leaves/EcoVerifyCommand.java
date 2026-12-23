@@ -63,10 +63,8 @@ public final class EcoVerifyCommand {
                         .getEntities((Entity) null, box, platform, null, Integer.MAX_VALUE);
 
                 List<Entity> nativeResult = new ArrayList<>();
-                CollisionFrame.getEntities(level, box, (AbortableIterationConsumer<Entity>) entity -> {
-                    nativeResult.add(entity);
-                    return AbortableIterationConsumer.Continuation.CONTINUE;
-                });
+                CollisionFrame.getEntities(level, box,
+                        AbortableIterationConsumer.forConsumer((Entity entity) -> nativeResult.add(entity)));
 
                 entitiesCompared += platform.size();
                 List<UUID> platformIds = platform.stream().map(Entity::getUUID).toList();

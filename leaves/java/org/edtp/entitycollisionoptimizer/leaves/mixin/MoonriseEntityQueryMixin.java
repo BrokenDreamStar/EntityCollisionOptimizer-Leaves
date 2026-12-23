@@ -74,15 +74,13 @@ public abstract class MoonriseEntityQueryMixin {
             return;
         }
         QueryHookState.countServed();
-        CollisionFrame.getEntities(eco$level(self), box, (AbortableIterationConsumer<Entity>) entity -> {
-            consumer.accept(entity);
-            return AbortableIterationConsumer.Continuation.CONTINUE;
-        });
+        CollisionFrame.getEntities(eco$level(self), box, AbortableIterationConsumer.forConsumer(consumer));
         ci.cancel();
     }
 
     /* Engine list-shaped funnel used by Level#getEntities and Level#getEntitiesOfClass */
 
+    @SuppressWarnings("unchecked")
     @Inject(
             method = "getEntities(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/AABB;Ljava/util/List;Ljava/util/function/Predicate;)V",
             at = @At("HEAD"),
@@ -100,12 +98,11 @@ public abstract class MoonriseEntityQueryMixin {
             return;
         }
         QueryHookState.countServed();
-        CollisionFrame.getEntities(eco$level(self), box, (AbortableIterationConsumer<Entity>) entity -> {
+        CollisionFrame.getEntities(eco$level(self), box, AbortableIterationConsumer.forConsumer((Entity entity) -> {
             if (entity != except && (predicate == null || ((Predicate<Entity>) predicate).test(entity))) {
                 ((List<Entity>) into).add(entity);
             }
-            return AbortableIterationConsumer.Continuation.CONTINUE;
-        });
+        }));
         ci.cancel();
     }
 
@@ -127,12 +124,11 @@ public abstract class MoonriseEntityQueryMixin {
         }
         QueryHookState.countServed();
         // EntityType itself is the exact-type EntityTypeTest.
-        CollisionFrame.getEntities(eco$level(self), type, box, casted -> {
+        CollisionFrame.getEntities(eco$level(self), type, box, AbortableIterationConsumer.forConsumer((T casted) -> {
             if (predicate == null || predicate.test(casted)) {
                 into.add(casted);
             }
-            return AbortableIterationConsumer.Continuation.CONTINUE;
-        });
+        }));
         ci.cancel();
     }
 
@@ -154,12 +150,12 @@ public abstract class MoonriseEntityQueryMixin {
             return;
         }
         QueryHookState.countServed();
-        CollisionFrame.getEntities(eco$level(self), EntityTypeTest.forClass(clazz), box, casted -> {
-            if (casted != except && (predicate == null || predicate.test(casted))) {
-                into.add(casted);
-            }
-            return AbortableIterationConsumer.Continuation.CONTINUE;
-        });
+        CollisionFrame.getEntities(eco$level(self), EntityTypeTest.forClass(clazz), box,
+                AbortableIterationConsumer.forConsumer(casted -> {
+                    if (casted != except && (predicate == null || predicate.test(casted))) {
+                        into.add(casted);
+                    }
+                }));
         ci.cancel();
     }
 }
