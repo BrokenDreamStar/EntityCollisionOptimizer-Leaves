@@ -117,10 +117,13 @@ jobs:
       - name: Cross-compile macOS arm64 native library
         working-directory: native
         shell: cmd
-        run: >-
-          call "%CD%\env\add_env.bat" &&
-          call "%AR_TOOLCHAIN%\bin\arm64-apple-macos-cmake.bat" -DCMAKE_BUILD_TYPE=Release -DECO_NATIVE_SYMBOLS=OFF -DECO_NATIVE_AVX2=ON "%CD%" -B "%CD%\out\entity-collision-optimizer\macos-arm64" &&
-          call "%AR_TOOLCHAIN%\bin\cmake-build.bat" "%CD%\out\entity-collision-optimizer\macos-arm64"
+        run: |
+          call "%CD%\env\add_env.bat"
+          if errorlevel 1 exit /b %errorlevel%
+          call "%CD%\env\bin\arm64-apple-macos-cmake.bat" -DCMAKE_BUILD_TYPE=Release -DECO_NATIVE_SYMBOLS=OFF -DECO_NATIVE_AVX2=ON "%CD%" -B "%CD%\out\entity-collision-optimizer\macos-arm64"
+          if errorlevel 1 exit /b %errorlevel%
+          call "%CD%\env\bin\cmake-build.bat" "%CD%\out\entity-collision-optimizer\macos-arm64"
+          if errorlevel 1 exit /b %errorlevel%
 
       - name: Upload compiled natives
         uses: actions/upload-artifact@v7
