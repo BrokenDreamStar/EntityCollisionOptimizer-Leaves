@@ -1,0 +1,299 @@
+name: Build plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: "Minecraft versions to build (comma/space-separated, e.g. 26.1,26.2,26.3)"
+        required: false
+        default: "26.1,26.2,26.3"
+  push:
+    tags: [ "v*" ]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-matrix:
+    name: Resolve version branches & runtimes
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: Discover branches and runtime releases
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSIONS: ${{ inputs.versions }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          repo = os.environ["REPO"]
+          ref_type = os.environ["REF_TYPE"]
+          ref_name = os.environ["REF_NAME"]
+          raw_input = os.environ.get("INPUT_VERSIONS", "").strip()
+
+          default_versions = ["26.1", "26.2", "26.3"]
+          require_all = False
+
+          if ref_type == "tag":
+              mc_match = re.search(r"(?:[+-]mc)([0-9]+(?:\.[0-9]+)+)", ref_name)
+              if mc_match:
+                  versions = [mc_match.group(1)]
+                  require_all = True
+              else:
+                  versions = default_versions
+          else:
+              if raw_input and raw_input != "26.1,26.2,26.3":
+                  versions = [v for v in re.split(r"[\s,]+", raw_input) if v]
+                  require_all = True
+              else:
+                  versions = default_versions
+
+          def gh_json(endpoint):
+              out = subprocess.check_output(["gh", "api", "--paginate", endpoint], text=True)
+              # --paginate on array endpoints may concatenate JSON arrays across pages
+              decoder = json.JSONDecoder()
+              idx, items = 0, []
+              s = out.strip()
+              while idx < len(s):
+                  obj, end = decoder.raw_decode(s, idx)
+                  items.extend(obj if isinstance(obj, list) else [obj])
+                  idx = end
+                  while idx < len(s) and s[idx].isspace():
+                      idx += 1
+              return items
+
+          branches = {b["name"] for b in gh_json(f"repos/{repo}/branches")}
+          releases = gh_json(f"repos/{repo}/releases")
+
+          def ver_key(tag):
+              nums = re.findall(r"\d+", tag)
+              return tuple(int(n) for n in nums)
+
+          include = []
+          missing = []
+
+          for mc in versions:
+              branch = f"leaves-{mc}"
+              if branch not in branches:
+                  msg = f"Branch '{branch}' not found in {repo}"
+                  if require_all:
+                      missing.append(msg)
+                  else:
+                      print(f"::warning::Skipping {mc}: {msg}")
+                  continue
+
+              candidates = [
+                  r for r in releases
+                  if r.get("tag_name") == f"runtime-{mc}"
+                  or r.get("tag_name", "").startswith(f"runtime-{mc}.")
+              ]
+              candidates.sort(key=lambda r: ver_key(r["tag_name"]), reverse=True)
+
+              chosen_tag, chosen_asset = None, None
+              for rel in candidates:
+                  jars = [a["name"] for a in rel.get("assets", []) if a["name"].endswith(".jar")]
+                  leaves_jars = [n for n in jars if n.startswith("leaves-")]
+                  picked = (leaves_jars or jars or [None])[0]
+                  if picked:
+                      chosen_tag = rel["tag_name"]
+                      chosen_asset = picked
+                      break
+
+              if not chosen_tag:
+                  msg = (
+                      f"No runtime-{mc} (or runtime-{mc}.x) release with a leaves-*.jar asset found. "
+                      f"Upload a leavesclip jar to release tag 'runtime-{mc}' to enable {mc} builds."
+                  )
+                  if require_all:
+                      missing.append(msg)
+                  else:
+                      print(f"::warning::Skipping {mc}: {msg}")
+                  continue
+
+              include.append({
+                  "mc": mc,
+                  "branch": branch,
+                  "runtime_tag": chosen_tag,
+                  "runtime_asset": chosen_asset,
+              })
+              print(f"Resolved MC {mc}: branch={branch}, runtime={chosen_tag}/{chosen_asset}")
+
+          if missing:
+              for m in missing:
+                  print(f"::error::{m}")
+              sys.exit(1)
+
+          if not include:
+              print("::error::No buildable Minecraft versions resolved.")
+              sys.exit(1)
+
+          matrix_json = json.dumps({"include": include}, separators=(",", ":"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"matrix={matrix_json}\n")
+          PY
+
+  x64-natives:
+    name: Cross-compile x64 natives (Windows & Linux)
+    needs: resolve-matrix
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build the x64 native libraries
+        run: .\gradlew.bat prepareNativeResources --no-daemon
+
+      - name: Upload the x64 natives
+        uses: actions/upload-artifact@v7
+        with:
+          name: natives-x64
+          path: native/out/entity-collision-optimizer/
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-arm64-native:
+    name: Compile macOS arm64 native
+    needs: resolve-matrix
+    runs-on: macos-14
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Build macOS arm64 native library
+        run: |
+          mkdir -p native/out/macos-arm64
+          clang++ -std=c++20 -O3 -DNDEBUG -fPIC -fno-rtti -fomit-frame-pointer -pthread \
+            -DAR_DARWIN -DAR_AARCH64 -mcpu=apple-m1 \
+            -fvisibility=hidden -fvisibility-inlines-hidden -ffp-contract=off \
+            -Wno-deprecated-declarations \
+            -Inative/src -Inative/include \
+            -dynamiclib \
+            -o native/out/macos-arm64/libEntityCollisionOptimizer.dylib \
+            native/src/native_error.cpp \
+            native/src/state/context_api.cpp \
+            native/src/state/index_updates.cpp \
+            native/src/state/persistent_index.cpp \
+            native/src/spatial/spatial_index.cpp \
+            native/src/spatial/section_index.cpp \
+            native/src/query/collision_rules.cpp \
+            native/src/query/query_api.cpp \
+            native/src/motion/push_run.cpp \
+            -Wl,-undefined,error -Wl,-dead_strip
+
+      - name: Upload macOS arm64 native
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-macos-arm64
+          path: native/out/macos-arm64/
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: Package plugin jar (MC ${{ matrix.mc }})
+    needs: [ resolve-matrix, x64-natives, macos-arm64-native ]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.resolve-matrix.outputs.matrix) }}
+    steps:
+      - name: Check out ${{ matrix.branch }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.branch }}
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Download Leaves runtime (${{ matrix.runtime_tag }})
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ matrix.runtime_tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "${{ matrix.runtime_asset }}" \
+            --dir "$RUNNER_TEMP" \
+            --clobber
+
+      - name: Download x64 natives
+        uses: actions/download-artifact@v8
+        with:
+          name: natives-x64
+          path: x64-natives
+
+      - name: Download macOS arm64 native
+        uses: actions/download-artifact@v8
+        with:
+          name: native-macos-arm64
+          path: native/out/macos-arm64
+
+      - name: Assemble native libraries
+        # macos-x64 targets Intel Macs only; Apple Silicon uses the arm64 native built above.
+        run: |
+          mkdir -p native/out
+          mv x64-natives/win-x64 native/out/windows-x64
+          mv x64-natives/linux-x64 native/out/linux-x64
+          rm -rf x64-natives
+
+      - name: Build plugin jar
+        run: |
+          command -v zsh >/dev/null || (sudo apt-get update && sudo apt-get install -y zsh)
+          SKIP_HOST_NATIVE=1 LEAVES_JAR="$RUNNER_TEMP/${{ matrix.runtime_asset }}" zsh leaves/build-plugin.sh
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v7
+        with:
+          name: EntityCollisionOptimizer-Leaves-mc${{ matrix.mc }}
+          path: dist/EntityCollisionOptimizer-Leaves-*.jar
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish unified release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all packaged jars
+        uses: actions/download-artifact@v8
+        with:
+          pattern: EntityCollisionOptimizer-Leaves-mc*
+          path: release-jars
+          merge-multiple: true
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh release-jars/EntityCollisionOptimizer-Leaves-*.jar
+          flags=()
+          case "$GITHUB_REF_NAME" in
+            *alpha*|*beta*|*rc*) flags+=(--prerelease) ;;
+          esac
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-jars/EntityCollisionOptimizer-Leaves-*.jar \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-jars/EntityCollisionOptimizer-Leaves-*.jar \
+              --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+              --generate-notes --verify-tag "${flags[@]}"
+          fi
